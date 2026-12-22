@@ -1,0 +1,15 @@
+.idea
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.venv/
+.venv-*/
+.pytest_cache/
+.ruff_cache/
+.claude/
+.env*
+.vercel/
+client_secret*.json
+token.json
