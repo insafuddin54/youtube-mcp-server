@@ -114,7 +114,35 @@ def _valid_state(state: str, cookie: str) -> bool:
 
 
 async def home(request: Request):
-    return _page("<p>সার্ভার চলছে। সেটআপের জন্য <a href='/setup'>/setup</a> পেজে যান।</p>")
+    return _page(
+        "<p>My Channel Manager lets a YouTube channel owner view analytics and manage their own "
+        "channel through an AI assistant.</p>"
+        "<p>সার্ভার চলছে। সেটআপের জন্য <a href='/setup'>/setup</a> পেজে যান।</p>"
+        "<p><a href='/privacy'>Privacy policy</a></p>"
+    )
+
+
+async def privacy(request: Request):
+    return _page(
+        "<h2>Privacy policy</h2>"
+        "<p>My Channel Manager is a private tool, used by its owner to manage their own YouTube "
+        "channel. It uses YouTube API Services.</p>"
+        "<h3>What it accesses</h3><p>After the owner signs in with Google, it can read channel, "
+        "video, comment, analytics and revenue data, and change videos, playlists and comments "
+        "when the owner asks for it.</p>"
+        "<h3>How data is used and shared</h3><p>YouTube data is fetched on request and returned to "
+        "the AI assistant the owner connected, whose own privacy policy then applies. This app "
+        "does not keep a copy of it in a database, sell it, or use it for advertising.</p>"
+        "<h3>What is stored</h3><p>The owner's Google sign-in token is stored as a secret setting "
+        "with the hosting provider, Vercel, which also keeps short-lived request logs. A cookie "
+        "lasting up to 10 minutes protects the sign-in step.</p>"
+        "<h3>Removing access</h3><p>Access can be revoked at any time from "
+        "<a href='https://myaccount.google.com/permissions'>Google account permissions</a>. "
+        "See also the <a href='https://policies.google.com/privacy'>Google Privacy Policy</a> and "
+        "the <a href='https://www.youtube.com/t/terms'>YouTube Terms of Service</a>.</p>"
+        "<h3>Contact</h3><p>"
+        "<a href='https://github.com/insafuddin54/youtube-mcp-server/issues'>GitHub issues</a></p>"
+    )
 
 
 async def setup(request: Request):
@@ -256,6 +284,7 @@ def create_app() -> Starlette:
     return Starlette(
         routes=[
             Route("/", home),
+            Route("/privacy", privacy),
             Route("/setup", setup, methods=["GET", "POST"]),
             Route("/oauth/callback", oauth_callback),
             Route("/mcp", endpoint),

@@ -94,3 +94,8 @@ def test_callback_rejects_state_from_another_browser(client):
     state = _start(client)["state"][0]
     client.cookies.clear()
     assert client.get(f"/oauth/callback?code=c&state={state}").status_code == 400
+
+
+def test_public_pages(client):
+    assert "/privacy" in client.get("/").text
+    assert "Privacy policy" in client.get("/privacy").text
