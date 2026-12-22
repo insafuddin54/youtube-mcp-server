@@ -43,7 +43,11 @@ def page(body: str, status: int = 200, style: str = "") -> HTMLResponse:
 
 
 def base_url(request: Request) -> str:
+    """The site's address: the one being visited if PUBLIC_HOSTS lists it."""
+    hosts = [h.strip() for h in os.environ.get("PUBLIC_HOSTS", "").split(",") if h.strip()]
     host = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL")
+    if hosts:
+        host = request.url.netloc if request.url.netloc in hosts else hosts[0]
     return f"https://{host}" if host else str(request.base_url).rstrip("/")
 
 

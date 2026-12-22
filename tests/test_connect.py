@@ -232,3 +232,11 @@ def test_channel_can_be_added_before_claude_asks_and_removed(client):
     assert client.post("/connect/done").status_code == 400
     client.post("/connect/remove", data={"id": "id-Alpha"})
     assert "Alpha" not in client.get("/").text
+
+
+def test_site_may_have_several_addresses(client, monkeypatch):
+    monkeypatch.setenv("PUBLIC_HOSTS", "new.test, old.test")
+    path = "/.well-known/oauth-authorization-server"
+    for host, issuer in (("new.test", "new"), ("old.test", "old"), ("evil.test", "new")):
+        meta = client.get(path, headers={"Host": host}).json()
+        assert meta["issuer"] == f"https://{issuer}.test"

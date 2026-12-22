@@ -24,6 +24,7 @@ A comprehensive [Model Context Protocol](https://modelcontextprotocol.io/) serve
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud-এর **Web application** OAuth client |
 | `GOOGLE_REFRESH_TOKEN` | `/setup` পেজে Google লগইনের পর পাওয়া যায় |
 | `YOUTUBE_API_KEY` | ঐচ্ছিক |
+| `PUBLIC_HOSTS` | ঐচ্ছিক। সাইটের ঠিকানা একাধিক হলে কমা দিয়ে লিখুন, প্রধানটা আগে |
 
 ### Claude-এ যুক্ত করা
 
