@@ -240,3 +240,30 @@ class TestDeleteVideo:
         result = youtube_delete_video("vid1")
         assert result["deleted"] is True
         mock_quota.consume.assert_called_once_with("delete")
+
+
+class TestCreateUploadSession:
+    @patch("youtube_mcp.tools.publishing.quota")
+    @patch("youtube_mcp.tools.publishing.auth")
+    @patch("youtube_mcp.tools.publishing.AuthorizedSession")
+    def test_returns_upload_url_for_private_video(self, session, mock_auth, mock_quota):
+        from youtube_mcp.tools.publishing import youtube_create_upload_session
+
+        post = session.return_value.post
+        post.return_value = MagicMock(status_code=200, headers={"Location": "https://up.test/x"})
+        result = youtube_create_upload_session("Title", 123)
+        assert result["upload_url"] == "https://up.test/x"
+        sent = post.call_args.kwargs
+        assert sent["json"]["status"]["privacyStatus"] == "private"
+        assert sent["headers"]["X-Upload-Content-Length"] == "123"
+
+    @patch("youtube_mcp.tools.publishing.quota")
+    @patch("youtube_mcp.tools.publishing.auth")
+    @patch("youtube_mcp.tools.publishing.AuthorizedSession")
+    def test_reports_refusal(self, session, mock_auth, mock_quota):
+        from youtube_mcp.tools.publishing import youtube_create_upload_session
+
+        session.return_value.post.return_value = MagicMock(
+            status_code=403, headers={}, text="quotaExceeded"
+        )
+        assert "quotaExceeded" in youtube_create_upload_session("Title", 123)["detail"]

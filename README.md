@@ -226,6 +226,7 @@ On first use, the server will open a browser window for Google OAuth consent. Si
 | Tool | Description |
 |------|-------------|
 | `youtube_upload_video` | Upload a video (1,600 quota units) |
+| `youtube_create_upload_session` | Get a one-time URL to upload a video to (works when hosted; always private) |
 | `youtube_update_video` | Update video metadata |
 | `youtube_set_thumbnail` | Upload custom thumbnail |
 | `youtube_delete_video` | Delete a video |

@@ -2,6 +2,7 @@
 
 import os
 
+from google.auth.transport.requests import AuthorizedSession
 from googleapiclient.http import MediaFileUpload
 
 from youtube_mcp.server import auth, mcp, quota
@@ -70,6 +71,67 @@ def youtube_upload_video(
         "url": f"https://www.youtube.com/watch?v={response['id']}",
         "quota_cost": 1600,
     }
+
+
+@mcp.tool()
+def youtube_create_upload_session(
+    title: str,
+    file_size: int,
+    description: str = "",
+    tags: list[str] | None = None,
+    category_id: str = "22",
+    mime_type: str = "video/mp4",
+) -> dict:
+    """Start a video upload and return a URL to send the file to.
+
+    Use this when the video is not on the server's disk. Send the whole file
+    with one HTTP PUT to upload_url, using the same Content-Type; no other
+    credentials are needed, so treat the URL as a secret. The response to the
+    PUT holds the new video's ID. Nothing appears on the channel until the file
+    has been sent. Costs 1,600 quota units.
+
+    The video is always private. YouTube may keep videos uploaded through an
+    unaudited API project locked as private.
+
+    Args:
+        title: Video title (max 100 characters)
+        file_size: Exact size of the video file in bytes
+        description: Video description (max 5,000 characters)
+        tags: List of tags
+        category_id: YouTube category ID (default "22" = People & Blogs)
+        mime_type: Video MIME type, e.g. "video/mp4"
+    """
+    if file_size <= 0:
+        return {"error": "file_size must be the size of the video in bytes"}
+    if not mime_type.startswith("video/"):
+        return {"error": "mime_type must be a video type"}
+
+    quota.consume("video_insert")
+    response = AuthorizedSession(auth.credentials).post(
+        "https://www.googleapis.com/upload/youtube/v3/videos",
+        params={"uploadType": "resumable", "part": "snippet,status"},
+        headers={
+            "X-Upload-Content-Type": mime_type,
+            "X-Upload-Content-Length": str(file_size),
+        },
+        json={
+            "snippet": {
+                "title": title[:100],
+                "description": description[:5000],
+                "tags": tags or [],
+                "categoryId": category_id,
+            },
+            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
+        },
+        timeout=30,
+    )
+    upload_url = response.headers.get("Location")
+    if response.status_code != 200 or not upload_url:
+        return {
+            "error": f"YouTube refused the upload ({response.status_code})",
+            "detail": response.text[:500],
+        }
+    return {"upload_url": upload_url, "method": "PUT", "content_type": mime_type}
 
 
 @mcp.tool()
