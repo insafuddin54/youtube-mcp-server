@@ -19,14 +19,19 @@ A comprehensive [Model Context Protocol](https://modelcontextprotocol.io/) serve
 
 | Variable | কাজ |
 |----------|-----|
-| `MCP_ACCESS_TOKEN` | সার্ভারে ঢোকার গোপন টোকেন (অন্তত ২৪ অক্ষর) |
+| `CONNECT_SECRET` | Connect পেজের এনক্রিপশন চাবি (অন্তত ৩২ অক্ষর) |
+| `MCP_ACCESS_TOKEN` | মালিকের সরাসরি লিংকে ঢোকার গোপন টোকেন (অন্তত ২৪ অক্ষর) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud-এর **Web application** OAuth client |
 | `GOOGLE_REFRESH_TOKEN` | `/setup` পেজে Google লগইনের পর পাওয়া যায় |
 | `YOUTUBE_API_KEY` | ঐচ্ছিক |
 
-Claude-এ custom connector হিসেবে দিন: `https://<আপনার-প্রজেক্ট>.vercel.app/mcp/<MCP_ACCESS_TOKEN>`
+### Claude-এ যুক্ত করা
 
-এই পুরো লিংকটি পাসওয়ার্ডের মতো গোপন রাখুন। যে client header পাঠাতে পারে, সেখানে `/mcp` এবং `Authorization: Bearer <MCP_ACCESS_TOKEN>` ব্যবহার করা ভালো।
+Custom connector হিসেবে দিন: `https://<আপনার-প্রজেক্ট>.vercel.app/mcp`, তারপর **Connect** চাপুন। যে পেজ খুলবে সেখানে এক বা একাধিক YouTube চ্যানেল যোগ করে **শেষ** চাপুন। আলাদা account বা database লাগে না: চ্যানেলের টোকেন এনক্রিপ্ট করে Claude-এর কাছেই রাখা হয়।
+
+`CONNECT_SECRET` বদলালে সবার সংযোগ একসাথে বাতিল হয়ে যায়।
+
+মালিকের নিজের চ্যানেল সরাসরি ব্যবহার করতে `/mcp/<MCP_ACCESS_TOKEN>` অথবা `Authorization: Bearer <MCP_ACCESS_TOKEN>` চলে। এই লিংক পাসওয়ার্ডের মতো গোপন রাখুন।
 
 হোস্ট করা সংস্করণে `youtube_auth`, `youtube_upload_video` ও `youtube_set_thumbnail` নেই, কারণ এগুলোর জন্য নিজের কম্পিউটারের ব্রাউজার বা ফাইল লাগে। Quota-র হিসাবও আনুমানিক, কারণ সার্ভার নতুন করে চালু হলে তা শূন্য থেকে শুরু হয়।
 

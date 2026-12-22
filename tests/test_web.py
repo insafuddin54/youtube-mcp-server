@@ -38,7 +38,7 @@ def test_mcp_requires_token(client):
 @pytest.mark.parametrize("value", ["", "short"])
 def test_mcp_fails_closed_without_configured_token(client, monkeypatch, value):
     monkeypatch.setenv("MCP_ACCESS_TOKEN", value)
-    assert client.post(f"/mcp/{value or 'x'}", json=LIST, headers=HEADERS).status_code == 503
+    assert client.post(f"/mcp/{value or 'x'}", json=LIST, headers=HEADERS).status_code == 401
 
 
 def test_mcp_lists_tools_by_header_and_path(client):

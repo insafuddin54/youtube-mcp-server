@@ -4,8 +4,9 @@ Users must provide their own client_secret.json from their Google Cloud project.
 On first use, a browser-based OAuth consent flow runs and stores the token locally.
 """
 
-import json
+import hashlib
 import os
+from contextvars import ContextVar
 from pathlib import Path
 
 from google.auth.transport.requests import Request
@@ -30,6 +31,11 @@ DEFAULT_CONFIG_DIR = Path.home() / ".youtube-mcp"
 TOKEN_FILE = "token.json"
 
 
+# Set for the duration of a hosted request made through the connect flow: the
+# Google refresh token of the channel that this one request may act on.
+request_refresh_token: ContextVar[str | None] = ContextVar("request_refresh_token", default=None)
+
+
 class AuthError(Exception):
     pass
 
@@ -49,6 +55,8 @@ class YouTubeAuth:
         # Set by the hosted (HTTP) app: credentials come only from environment
         # variables, and the browser flow is never started on the server.
         self.remote = False
+        # Access tokens of connected channels, keyed by refresh-token hash.
+        self._connected: dict[str, Credentials] = {}
 
         # Resolve client_secret.json path
         if client_secret_path:
@@ -106,8 +114,25 @@ class YouTubeAuth:
 
     def _authenticate_from_env(self) -> Credentials:
         """Build credentials from GOOGLE_* environment variables."""
-        names = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN")
+        self._credentials = self._refresh_from_env(os.environ.get("GOOGLE_REFRESH_TOKEN", ""))
+        return self._credentials
+
+    def _connected_credentials(self, refresh_token: str) -> Credentials:
+        """Credentials for a channel joined through the connect flow."""
+        key = hashlib.sha256(refresh_token.encode()).hexdigest()
+        creds = self._connected.get(key)
+        if creds is None or not creds.valid:
+            creds = self._refresh_from_env(refresh_token)
+            if len(self._connected) >= 200:
+                self._connected.clear()
+            self._connected[key] = creds
+        return creds
+
+    @staticmethod
+    def _refresh_from_env(refresh_token: str) -> Credentials:
+        names = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET")
         values = {n: os.environ.get(n, "").strip() for n in names}
+        values["GOOGLE_REFRESH_TOKEN"] = refresh_token.strip()
         missing = [n for n, v in values.items() if not v]
         if missing:
             raise AuthError(f"Missing environment variables: {', '.join(missing)}. Open /setup.")
@@ -122,9 +147,8 @@ class YouTubeAuth:
             creds.refresh(Request())
         except Exception as e:
             raise AuthError(
-                f"Google rejected the saved sign-in: {e}. Open /setup to sign in again."
+                f"Google rejected the saved sign-in: {e}. Connect the channel again."
             ) from e
-        self._credentials = creds
         return creds
 
     def authenticate(self) -> Credentials:
@@ -180,6 +204,9 @@ class YouTubeAuth:
     @property
     def credentials(self) -> Credentials:
         """Get current credentials, authenticating if needed."""
+        connected = request_refresh_token.get()
+        if connected:
+            return self._connected_credentials(connected)
         if self._credentials and self._credentials.valid:
             return self._credentials
         return self.authenticate()

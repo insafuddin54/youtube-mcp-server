@@ -4,11 +4,13 @@ Routes:
 - /             health page
 - /setup        one-time Google sign-in that yields a refresh token
 - /oauth/callback
+- /authorize    connect page: Claude on one side, channels on the other (connect.py)
 - /mcp          MCP endpoint, "Authorization: Bearer <MCP_ACCESS_TOKEN>"
 - /mcp/<token>  same endpoint, for clients that cannot send custom headers
 
-Everything that touches the channel requires MCP_ACCESS_TOKEN, and the server
-refuses to work until that variable is set.
+The owner's own channel (GOOGLE_REFRESH_TOKEN) is reached only with
+MCP_ACCESS_TOKEN. Tokens issued by the connect page reach only the channels
+whose owner signed in on that page.
 """
 
 import hashlib
@@ -19,15 +21,16 @@ import secrets
 import time
 from urllib.parse import parse_qs
 
-from google_auth_oauthlib.flow import Flow
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import Route
 
+from youtube_mcp import connect
 from youtube_mcp.auth import SCOPES
+from youtube_mcp.pages import exchange_code, google_flow, page, redirect_uri
 from youtube_mcp.server import auth, mcp
 
 MIN_TOKEN_LENGTH = 24
@@ -47,49 +50,6 @@ def _access_token() -> str | None:
 def _matches(candidate: str) -> bool:
     expected = _access_token()
     return expected is not None and hmac.compare_digest(candidate.encode(), expected.encode())
-
-
-def _page(body: str, status: int = 200) -> HTMLResponse:
-    return HTMLResponse(
-        "<!doctype html><html lang='bn'><meta charset='utf-8'>"
-        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>YouTube MCP Server</title><style>"
-        "body{font:16px/1.6 system-ui,sans-serif;max-width:42rem;margin:3rem auto;padding:0 1rem}"
-        "code,textarea{font-family:monospace;overflow-wrap:anywhere}"
-        "code{background:#8882;padding:.1em .3em}"
-        "textarea,input{width:100%;box-sizing:border-box;padding:.6rem;font-size:1rem}"
-        "button{margin-top:1rem;padding:.6rem 1.2rem;font-size:1rem}</style>"
-        f"<h1>YouTube MCP Server</h1>{body}</html>",
-        status_code=status,
-        headers={
-            "Cache-Control": "no-store",
-            "Referrer-Policy": "no-referrer",
-            "X-Frame-Options": "DENY",
-        },
-    )
-
-
-def _redirect_uri(request: Request) -> str:
-    host = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL")
-    if host:
-        return f"https://{host}/oauth/callback"
-    return f"{str(request.base_url).rstrip('/')}/oauth/callback"
-
-
-def _flow(redirect_uri: str) -> Flow:
-    return Flow.from_client_config(
-        {
-            "web": {
-                "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
-                "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
-                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                "token_uri": "https://oauth2.googleapis.com/token",
-            }
-        },
-        scopes=SCOPES,
-        redirect_uri=redirect_uri,
-        autogenerate_code_verifier=False,
-    )
 
 
 def _sign(value: str) -> str:
@@ -113,29 +73,22 @@ def _valid_state(state: str, cookie: str) -> bool:
     return time.time() - int(value.split(".")[0]) <= STATE_MAX_AGE
 
 
-async def home(request: Request):
-    return _page(
-        "<p>My Channel Manager lets a YouTube channel owner view analytics and manage their own "
-        "channel through an AI assistant.</p>"
-        "<p>সার্ভার চলছে। সেটআপের জন্য <a href='/setup'>/setup</a> পেজে যান।</p>"
-        "<p><a href='/privacy'>Privacy policy</a></p>"
-    )
-
-
 async def privacy(request: Request):
-    return _page(
+    return page(
         "<h2>Privacy policy</h2>"
-        "<p>My Channel Manager is a private tool, used by its owner to manage their own YouTube "
-        "channel. It uses YouTube API Services.</p>"
+        "<p>My Channel Manager lets channel owners manage their own YouTube channels through an AI "
+        "assistant. It uses YouTube API Services.</p>"
         "<h3>What it accesses</h3><p>After the owner signs in with Google, it can read channel, "
         "video, comment, analytics and revenue data, and change videos, playlists and comments "
         "when the owner asks for it.</p>"
         "<h3>How data is used and shared</h3><p>YouTube data is fetched on request and returned to "
         "the AI assistant the owner connected, whose own privacy policy then applies. This app "
         "does not keep a copy of it in a database, sell it, or use it for advertising.</p>"
-        "<h3>What is stored</h3><p>The owner's Google sign-in token is stored as a secret setting "
-        "with the hosting provider, Vercel, which also keeps short-lived request logs. A cookie "
-        "lasting up to 10 minutes protects the sign-in step.</p>"
+        "<h3>What is stored</h3><p>There is no user database. A Google sign-in token is encrypted "
+        "and handed to the AI assistant that was connected, which sends it back with each request. "
+        "The site operator's own token is a secret setting with the hosting provider, Vercel, "
+        "which also keeps short-lived request logs. Cookies lasting up to 15 minutes carry the "
+        "sign-in step.</p>"
         "<h3>Removing access</h3><p>Access can be revoked at any time from "
         "<a href='https://myaccount.google.com/permissions'>Google account permissions</a>. "
         "See also the <a href='https://policies.google.com/privacy'>Google Privacy Policy</a> and "
@@ -146,9 +99,9 @@ async def privacy(request: Request):
 
 
 async def setup(request: Request):
-    redirect_uri = _redirect_uri(request)
+    callback = redirect_uri(request)
     if not _access_token():
-        return _page(
+        return page(
             "<h2>ধাপ ১: গোপন টোকেন</h2>"
             "<p>Vercel &rarr; Settings &rarr; Environment Variables-এ "
             "<code>MCP_ACCESS_TOKEN</code> নামে নিচের মানটি সেভ করুন, তারপর Redeploy করুন। "
@@ -159,28 +112,28 @@ async def setup(request: Request):
         n for n in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET") if not os.environ.get(n, "").strip()
     ]
     if missing:
-        return _page(
+        return page(
             "<h2>ধাপ ২: Google OAuth</h2>"
             "<p>Google Cloud-এ <b>Web application</b> ধরনের OAuth client বানান। "
             "Authorized redirect URI হিসেবে দিন:</p>"
-            f"<p><code>{html.escape(redirect_uri)}</code></p>"
+            f"<p><code>{html.escape(callback)}</code></p>"
             f"<p>তারপর Vercel-এ এগুলো যোগ করে Redeploy করুন: <code>{', '.join(missing)}</code></p>"
         )
     if request.method == "GET":
-        return _page(
+        return page(
             "<h2>ধাপ ৩: Google লগইন</h2><form method='post'>"
             "<label>আপনার <code>MCP_ACCESS_TOKEN</code>"
             "<input type='password' name='token' required autocomplete='off'></label>"
             "<button>Google দিয়ে লগইন</button></form>"
-            f"<p>Redirect URI: <code>{html.escape(redirect_uri)}</code></p>"
+            f"<p>Redirect URI: <code>{html.escape(callback)}</code></p>"
         )
 
     form = parse_qs((await request.body()).decode("utf-8", "replace"))
     if not _matches(form.get("token", [""])[0].strip()):
-        return _page("<p>টোকেন মেলেনি। <a href='/setup'>আবার চেষ্টা করুন</a></p>", 401)
+        return page("<p>টোকেন মেলেনি। <a href='/setup'>আবার চেষ্টা করুন</a></p>", 401)
 
     state = _new_state()
-    url, _ = _flow(redirect_uri).authorization_url(
+    url, _ = google_flow(callback).authorization_url(
         access_type="offline", prompt="consent", state=state
     )
     response = RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store"})
@@ -189,50 +142,40 @@ async def setup(request: Request):
         state,
         max_age=STATE_MAX_AGE,
         httponly=True,
-        secure=redirect_uri.startswith("https://"),
+        secure=callback.startswith("https://"),
         samesite="lax",
     )
     return response
 
 
 async def oauth_callback(request: Request):
+    # Google returns both sign-ins to the one address registered with it.
+    if request.query_params.get("state", "").startswith(connect.STATE_PREFIX):
+        return await connect.google_callback(request)
     retry = "<a href='/setup'>আবার শুরু করুন</a>"
     if not _valid_state(
         request.query_params.get("state", ""), request.cookies.get(STATE_COOKIE, "")
     ):
-        return _page(f"<p>লগইনের সেশন সঠিক নয় বা মেয়াদ শেষ। {retry}</p>", 400)
+        return page(f"<p>লগইনের সেশন সঠিক নয় বা মেয়াদ শেষ। {retry}</p>", 400)
     code = request.query_params.get("code")
     if not code:
         reason = html.escape(request.query_params.get("error", "unknown"))
-        return _page(f"<p>Google লগইন হয়নি: {reason}. {retry}</p>", 400)
-
-    def exchange() -> dict:
-        # Uses the raw token response: fetch_token() raises if the person
-        # granted fewer scopes than requested, and we want to explain that.
-        flow = _flow(_redirect_uri(request))
-        session = flow.oauth2session
-        session.scope = None
-        return session.fetch_token(
-            flow.client_config["token_uri"],
-            code=code,
-            client_secret=flow.client_config["client_secret"],
-            include_client_id=True,
-        )
+        return page(f"<p>Google লগইন হয়নি: {reason}. {retry}</p>", 400)
 
     try:
-        token = await run_in_threadpool(exchange)
+        token = await run_in_threadpool(exchange_code, redirect_uri(request), code)
     except Exception as e:
-        return _page(f"<p>Google টোকেন দেয়নি ({html.escape(type(e).__name__)}). {retry}</p>", 502)
+        return page(f"<p>Google টোকেন দেয়নি ({html.escape(type(e).__name__)}). {retry}</p>", 502)
 
     scope = token.get("scope") or []
     granted = set(scope.split() if isinstance(scope, str) else scope)
     if not set(SCOPES) <= granted:
-        return _page(f"<p>সব অনুমতিতে টিক দেওয়া হয়নি। {retry} এবং সব বক্সে টিক দিন।</p>", 400)
+        return page(f"<p>সব অনুমতিতে টিক দেওয়া হয়নি। {retry} এবং সব বক্সে টিক দিন।</p>", 400)
     refresh_token = token.get("refresh_token")
     if not refresh_token:
-        return _page(f"<p>Google refresh token দেয়নি। {retry}</p>", 502)
+        return page(f"<p>Google refresh token দেয়নি। {retry}</p>", 502)
 
-    response = _page(
+    response = page(
         "<h2>ধাপ ৪: শেষ ধাপ</h2><p>Vercel-এ <code>GOOGLE_REFRESH_TOKEN</code> নামে নিচের মানটি "
         "সেভ করে Redeploy করুন। এটি কাউকে দেখাবেন না।</p>"
         f"<textarea readonly rows='4'>{html.escape(refresh_token)}</textarea>"
@@ -250,17 +193,20 @@ class MCPEndpoint:
 
     async def __call__(self, scope, receive, send):
         request = Request(scope, receive)
-        if not _access_token():
-            response = JSONResponse({"error": "MCP_ACCESS_TOKEN is not configured"}, 503)
-            return await response(scope, receive, send)
-
         scheme, _, header_token = request.headers.get("authorization", "").partition(" ")
         candidate = request.path_params.get("token") or (
             header_token.strip() if scheme.lower() == "bearer" else ""
         )
+        channels = None
         if not _matches(candidate):
-            response = JSONResponse({"error": "Unauthorized"}, 401)
-            return await response(scope, receive, send)
+            channels = connect.channels_from_access_token(candidate)
+            if channels is None:
+                response = JSONResponse(
+                    {"error": "Unauthorized"},
+                    401,
+                    {"WWW-Authenticate": connect.challenge(request)},
+                )
+                return await response(scope, receive, send)
         if request.method != "POST":
             # Stateless: there is no server-to-client stream or session to end.
             response = JSONResponse({"error": "Method not allowed"}, 405, {"Allow": "POST"})
@@ -269,6 +215,8 @@ class MCPEndpoint:
         manager = StreamableHTTPSessionManager(
             app=mcp._mcp_server, json_response=True, stateless=True
         )
+        # Set before run(): the manager's tasks copy the context when they start.
+        connect.current_channels.set(channels)
         async with manager.run():
             await manager.handle_request(scope, receive, send)
 
@@ -280,13 +228,15 @@ def create_app() -> Starlette:
         if name in registered:
             mcp.remove_tool(name)
 
+    connect.install_channel_choice()
     endpoint = MCPEndpoint()
     return Starlette(
         routes=[
-            Route("/", home),
+            Route("/", connect.home),
             Route("/privacy", privacy),
             Route("/setup", setup, methods=["GET", "POST"]),
             Route("/oauth/callback", oauth_callback),
+            *connect.routes,
             Route("/mcp", endpoint),
             Route("/mcp/{token}", endpoint),
         ]
