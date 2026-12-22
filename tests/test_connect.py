@@ -214,3 +214,21 @@ def test_nothing_works_without_a_secret(client, monkeypatch):
     monkeypatch.setenv("CONNECT_SECRET", "short")
     assert register(client).status_code == 503
     assert rpc(client, tokens["access_token"], "tools/list").status_code == 401
+
+
+def test_channels_survive_refresh_reconnect_and_finish(client):
+    connected(client, "Alpha")
+    assert "Alpha" in client.get("/").text and "Claude ✓" in client.get("/").text
+    authorize(client)
+    text = client.get("/connect").text
+    assert "Alpha" in text and "/connect/done" in text and "Claude ✓" not in text
+    assert "code=" in client.post("/connect/done").headers["location"]
+
+
+def test_channel_can_be_added_before_claude_asks_and_removed(client):
+    assert add_channel(client, "Alpha").headers["location"] == "/connect"
+    text = client.get("/").text
+    assert "Alpha" in text and "Claude ✓" not in text and "/connect/done" not in text
+    assert client.post("/connect/done").status_code == 400
+    client.post("/connect/remove", data={"id": "id-Alpha"})
+    assert "Alpha" not in client.get("/").text

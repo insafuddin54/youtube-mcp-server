@@ -18,6 +18,7 @@ LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("MCP_ACCESS_TOKEN", TOKEN)
+    monkeypatch.setenv("CONNECT_SECRET", "s" * 40)
     monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid")
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "csecret")
     monkeypatch.delenv("GOOGLE_REFRESH_TOKEN", raising=False)

@@ -87,8 +87,9 @@ async def privacy(request: Request):
         "<h3>What is stored</h3><p>There is no user database. A Google sign-in token is encrypted "
         "and handed to the AI assistant that was connected, which sends it back with each request. "
         "The site operator's own token is a secret setting with the hosting provider, Vercel, "
-        "which also keeps short-lived request logs. Cookies lasting up to 15 minutes carry the "
-        "sign-in step.</p>"
+        "which also keeps short-lived request logs. An encrypted cookie "
+        "remembers the added channels in the owner's browser for up to 180 days, or until they are "
+        "removed on this site.</p>"
         "<h3>Removing access</h3><p>Access can be revoked at any time from "
         "<a href='https://myaccount.google.com/permissions'>Google account permissions</a>. "
         "See also the <a href='https://policies.google.com/privacy'>Google Privacy Policy</a> and "
@@ -232,7 +233,7 @@ def create_app() -> Starlette:
     endpoint = MCPEndpoint()
     return Starlette(
         routes=[
-            Route("/", connect.home),
+            Route("/", connect.connect_page),
             Route("/privacy", privacy),
             Route("/setup", setup, methods=["GET", "POST"]),
             Route("/oauth/callback", oauth_callback),

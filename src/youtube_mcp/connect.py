@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import secrets
 import time
@@ -32,8 +33,12 @@ from youtube_mcp.auth import SCOPES, request_refresh_token
 from youtube_mcp.pages import base_url, exchange_code, google_flow, page, redirect_uri
 from youtube_mcp.server import mcp
 
+log = logging.getLogger(__name__)
+
 MIN_SECRET_LENGTH = 32
-COOKIE = "__Host-yt-connect"
+COOKIE = "__Host-yt-connect"  # Claude's pending request
+CHANNELS_COOKIE = "__Host-yt-channels"  # channels added in this browser
+CHANNELS_AGE = 180 * 24 * 3600
 STATE_PREFIX = "c."
 PAGE_AGE = 900
 CODE_AGE = 300
@@ -175,6 +180,8 @@ margin:32px 0}
 line-height:1.3;display:flex;align-items:center;justify-content:center;text-align:center}
 .n{border:1.5px solid var(--ink)}
 .n span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.n .x{width:44px;height:44px;min-height:0;border:0;padding:0;font-size:22px;color:var(--soft)}
+.n form{margin:0 -8px 0 auto}.n:has(.x) span{margin-left:auto}
 .side button{background:none;color:var(--ink);border:1.5px dashed var(--soft)}
 form{margin:0}.go{text-align:center}.go button{min-width:min(100%,260px)}
 .note{padding:12px 16px;border-radius:12px;background:#8882;text-align:center}
@@ -183,38 +190,31 @@ form{margin:0}.go{text-align:center}.go button{min-width:min(100%,260px)}
 """
 
 
-def _tool(claude: str, channels: list[str], extra: str = "") -> str:
-    """Claude on the left, channels on the right, a line from it to each one."""
+def _tool(claude: str, channels: list[dict], extra: str = "") -> str:
+    """Claude on the left, channels on the right, a line from it to each one.
+
+    The line is dashed until the channel has been handed to Claude.
+    """
     height = 72 * max(1, len(channels))
-    lines = "".join(
-        f"<path d='M0 30C50 30 50 {y} 100 {y}' vector-effect='non-scaling-stroke'/>"
-        for y in (30 + 72 * i for i in range(len(channels)))
-    )
-    cards = "".join(f"<div class='n'><span>{html.escape(c)}</span></div>" for c in channels)
+    lines = cards = ""
+    for i, channel in enumerate(channels):
+        y = 30 + 72 * i
+        dash = "" if channel.get("d") else " stroke-dasharray='5 6'"
+        lines += (
+            f"<path d='M0 30C50 30 50 {y} 100 {y}' vector-effect='non-scaling-stroke'{dash}/>"
+        )
+        title = html.escape(channel["t"])
+        cards += (
+            f"<div class='n'><span>{title}</span><form method='post' action='/connect/remove'>"
+            f"<button class='x' name='id' value='{html.escape(channel['i'])}' "
+            f"aria-label='{title} সরান'>×</button></form></div>"
+        )
     return (
         f"<div class='tool'><div class='side'><h2>Claude</h2>"
         f"<div class='n'><span>{claude}</span></div></div>"
         f"<svg viewBox='0 0 100 {height}' height='{height}' preserveAspectRatio='none' "
         f"fill='none' stroke='currentColor' stroke-width='2' aria-hidden='true'>{lines}</svg>"
         f"<div class='side'><h2>YouTube</h2>{cards}{extra}</div></div>"
-    )
-
-
-async def home(request: Request):
-    url = html.escape(f"{base_url(request)}/mcp")
-    return page(
-        "<h1>Claude-এর সাথে YouTube যুক্ত করুন</h1>"
-        + _tool("আপনার Claude", ["আপনার চ্যানেল"])
-        + "<p>এই ঠিকানাটা কপি করে <a href='https://claude.ai/customize/connectors'>Claude-এর "
-        "Connectors</a> পেজে <b>Add custom connector</b>-এ বসান, তারপর <b>Connect</b> চাপুন।</p>"
-        f"<div class='copy'><span class='url' id='u'>{url}</span>"
-        "<button id='b' type='button'>কপি করুন</button></div>"
-        "<p class='mid'><span lang='en'>My Channel Manager lets YouTube channel owners view "
-        "analytics and manage their own channels through Claude.</span> "
-        "<a href='/privacy'>Privacy policy</a></p>"
-        "<script>b.onclick=()=>navigator.clipboard.writeText(u.textContent)"
-        ".then(()=>b.textContent='কপি হয়েছে')</script>",
-        style=CONNECT_STYLE,
     )
 
 
@@ -225,20 +225,27 @@ def _problem(message: str, status: int = 400) -> Response:
 EXPIRED = "সময় শেষ হয়ে গেছে। Claude-এ ফিরে আবার <b>Connect</b> চাপুন।"
 
 
-def _session(request: Request) -> dict | None:
-    return _open("page", request.cookies.get(COOKIE, ""), PAGE_AGE)
+def _session(request: Request) -> dict:
+    return _open("page", request.cookies.get(COOKIE, ""), PAGE_AGE) or {}
+
+
+def _channels(request: Request) -> list[dict]:
+    data = _open("channels", request.cookies.get(CHANNELS_COOKIE, ""), CHANNELS_AGE)
+    return data["ch"] if data else []
+
+
+def _set(response: Response, name: str, value: str, age: int) -> None:
+    response.set_cookie(
+        name, value, max_age=age, path="/", httponly=True, secure=True, samesite="lax"
+    )
 
 
 def _save(response: Response, session: dict) -> None:
-    response.set_cookie(
-        COOKIE,
-        _seal("page", session),
-        max_age=PAGE_AGE,
-        path="/",
-        httponly=True,
-        secure=True,
-        samesite="lax",
-    )
+    _set(response, COOKIE, _seal("page", session), PAGE_AGE)
+
+
+def _save_channels(response: Response, channels: list[dict]) -> None:
+    _set(response, CHANNELS_COOKIE, _seal("channels", {"ch": channels}), CHANNELS_AGE)
 
 
 async def authorize(request: Request):
@@ -263,7 +270,7 @@ async def authorize(request: Request):
     ):
         return _back(target, {"error": "invalid_request", "state": state[:1000]})
     response = RedirectResponse("/connect", 303, {"Cache-Control": "no-store"})
-    _save(response, {"r": target, "s": state, "p": pkce, "ch": []})
+    _save(response, {"r": target, "s": state, "p": pkce})
     return response
 
 
@@ -286,38 +293,54 @@ NOTES = {
 
 
 async def connect_page(request: Request):
-    session = _session(request)
-    if session is None:
-        return _problem(EXPIRED)
-    channels = session["ch"]
-    local = urlsplit(session["r"]).scheme == "http"
-    claude = "Claude Code" if local else "Claude"
+    """The whole tool: also the home page, when Claude has not asked for anything."""
+    if _fernet() is None:
+        return _problem("CONNECT_SECRET সেট করা নেই।", 503)
+    pending = "r" in (session := _session(request))
+    channels = _channels(request)
     label = "+ আরও চ্যানেল" if channels else "+ চ্যানেল"
     add = f"<form method='post' action='/connect/add'><button>{label}</button></form>"
     note = NOTES.get(request.query_params.get("note", ""), "")
-    body = "<h1>চ্যানেল যুক্ত করুন</h1>"
+    joined = bool(channels) and all(c.get("d") for c in channels)
+
+    body = "<h1>Claude-এর সাথে YouTube যুক্ত করুন</h1>"
     if note:
         body += f"<p class='note' role='alert'>{note}</p>"
+    claude = "Claude Code" if pending and session["r"].startswith("http:") else "Claude"
     body += _tool(
-        f"{claude} ✓",
-        [c["t"] for c in channels],
+        f"{claude} ✓" if joined and not pending else claude,
+        channels,
         add if len(channels) < MAX_CHANNELS else "",
     )
-    if channels:
+    if pending and channels:
         body += (
-            "<form class='go' method='post' action='/connect/done'><button>শেষ</button></form>"
+            "<form class='go' method='post' action='/connect/done'>"
+            f"<button>{claude}-এ যুক্ত করুন</button></form>"
             f"<p class='mid'>{claude} চ্যানেলের তথ্য দেখতে পারবে, আর আপনি বললে ভিডিও, প্লেলিস্ট ও "
             "কমেন্ট বদলাতে বা মুছতেও পারবে।</p>"
         )
+    elif pending:
+        body += "<p class='mid'><b>+ চ্যানেল</b> চাপুন। Google লগইন খুললে সব বক্সে টিক দিন।</p>"
     else:
-        body += "<p class='mid'>Google লগইন খুললে সব বক্সে টিক দিন।</p>"
+        url = html.escape(f"{base_url(request)}/mcp")
+        if joined:
+            body += "<p class='mid'>যুক্ত করা আছে। আরেকটি Claude যোগ করতে একই ঠিকানা দিন।</p>"
+        body += (
+            "<p>এই ঠিকানাটা <a href='https://claude.ai/customize/connectors'>Claude-এর Connectors"
+            "</a> পেজে <b>Add custom connector</b>-এ বসিয়ে <b>Connect</b> চাপুন।</p>"
+            f"<div class='copy'><span class='url' id='u'>{url}</span>"
+            "<button id='b' type='button'>কপি করুন</button></div>"
+            "<p class='mid'><span lang='en'>My Channel Manager lets YouTube channel owners view "
+            "analytics and manage their own channels through Claude.</span> "
+            "<a href='/privacy'>Privacy policy</a></p>"
+            "<script>b.onclick=()=>navigator.clipboard.writeText(u.textContent)"
+            ".then(()=>b.textContent='কপি হয়েছে')</script>"
+        )
     return page(body, style=CONNECT_STYLE)
 
 
 async def add_channel(request: Request):
     session = _session(request)
-    if session is None:
-        return _problem(EXPIRED)
     session["g"] = secrets.token_urlsafe(16)
     url, _ = google_flow(redirect_uri(request)).authorization_url(
         access_type="offline",
@@ -326,6 +349,14 @@ async def add_channel(request: Request):
     )
     response = RedirectResponse(url, 303, {"Cache-Control": "no-store"})
     _save(response, session)
+    return response
+
+
+async def remove_channel(request: Request):
+    form = parse_qs((await request.body()).decode("utf-8", "replace"))
+    channel_id = form.get("id", [""])[0]
+    response = RedirectResponse("/connect", 303, {"Cache-Control": "no-store"})
+    _save_channels(response, [c for c in _channels(request) if c["i"] != channel_id])
     return response
 
 
@@ -339,17 +370,18 @@ def _find_channel(token: dict) -> dict | None:
 
 async def google_callback(request: Request):
     session = _session(request)
-    if session is None:
-        return _problem(EXPIRED)
     expected = STATE_PREFIX + session.pop("g", secrets.token_urlsafe(16))
     if not hmac.compare_digest(request.query_params["state"].encode(), expected.encode()):
         return _problem(EXPIRED)
 
-    def back(note: str = "") -> Response:
+    def back(note: str = "", channels: list[dict] | None = None) -> Response:
+        log.warning("connect: google returned, %s", note or "channel added")
         response = RedirectResponse(
             f"/connect?note={note}" if note else "/connect", 303, {"Cache-Control": "no-store"}
         )
         _save(response, session)
+        if channels is not None:
+            _save_channels(response, channels)
         return response
 
     code = request.query_params.get("code")
@@ -370,24 +402,25 @@ async def google_callback(request: Request):
     if channel is None:
         return back("none")
 
-    before = session["ch"]
-    session["ch"] = [c for c in before if c["i"] != channel["i"]]
-    session["ch"].append({**channel, "r": token["refresh_token"]})
-    if len(session["ch"]) > MAX_CHANNELS or len(_seal("page", session)) > MAX_COOKIE:
-        session["ch"] = before
+    channels = [c for c in _channels(request) if c["i"] != channel["i"]]
+    channels.append({**channel, "r": token["refresh_token"]})
+    if len(channels) > MAX_CHANNELS or len(_seal("channels", {"ch": channels})) > MAX_COOKIE:
         return back("full")
-    return back()
+    return back(channels=channels)
 
 
 async def finish(request: Request):
-    session = _session(request)
-    if session is None:
+    session, channels = _session(request), _channels(request)
+    if "r" not in session:
         return _problem(EXPIRED)
-    if not session["ch"]:
+    if not channels:
         return RedirectResponse("/connect", 303)
-    code = _seal("code", {"r": session["r"], "p": session["p"], "ch": session["ch"]})
+    granted = [{k: c[k] for k in ("i", "t", "r")} for c in channels]
+    code = _seal("code", {"r": session["r"], "p": session["p"], "ch": granted})
     response = _back(session["r"], {"code": code, "state": session["s"]})
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    _save_channels(response, [{**c, "d": 1} for c in granted])
+    log.warning("connect: returning to Claude with %d channel(s)", len(granted))
     return response
 
 
@@ -412,6 +445,9 @@ async def token(request: Request):
         channels = data["ch"] if data else None
     else:
         return JSONResponse({"error": "unsupported_grant_type"}, 400)
+    log.warning(
+        "connect: token %s %s", form["grant_type"], "refused" if channels is None else "issued"
+    )
     if channels is None:
         return JSONResponse({"error": "invalid_grant"}, 400)
     return JSONResponse(
@@ -485,6 +521,7 @@ routes = [
     Route("/authorize", authorize),
     Route("/connect", connect_page),
     Route("/connect/add", add_channel, methods=["POST"]),
+    Route("/connect/remove", remove_channel, methods=["POST"]),
     Route("/connect/done", finish, methods=["POST"]),
     Route("/token", token, methods=["POST"]),
 ]
