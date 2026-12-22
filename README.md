@@ -28,7 +28,9 @@ A comprehensive [Model Context Protocol](https://modelcontextprotocol.io/) serve
 
 ### Claude-এ যুক্ত করা
 
-Custom connector হিসেবে দিন: `https://<আপনার-প্রজেক্ট>.vercel.app/mcp`, তারপর **Connect** চাপুন। যে পেজ খুলবে সেখানে এক বা একাধিক YouTube চ্যানেল যোগ করে **Claude-এ যুক্ত করুন** চাপুন। আলাদা account বা database লাগে না: চ্যানেলের টোকেন এনক্রিপ্ট করে Claude-এর কাছেই রাখা হয়।
+Custom connector হিসেবে দিন: `https://<আপনার-প্রজেক্ট>.vercel.app/mcp`, তারপর **Connect** চাপুন। যে পেজ খুলবে সেখানে ওই Claude-এর নাম দিন। এরপর সাইটের হোম পেজে সব Claude আর তাদের চ্যানেল দেখা যায়, আর যেকোনো সময় চ্যানেল যোগ করা বা সরানো যায়। **ক্লায়েন্টের লিংক** দিলে অন্য কেউ শুধু নিজের চ্যানেল যোগ করতে পারেন।
+
+তালিকাটা এনক্রিপ্ট করে private Vercel Blob store-এ থাকে, তাই project-এর সাথে একটা private Blob store যুক্ত থাকতে হবে।
 
 `CONNECT_SECRET` বদলালে সবার সংযোগ একসাথে বাতিল হয়ে যায়।
 

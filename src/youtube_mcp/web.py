@@ -1,10 +1,9 @@
 """Hosted (HTTP) version of the server, for platforms such as Vercel.
 
 Routes:
-- /             health page
 - /setup        one-time Google sign-in that yields a refresh token
 - /oauth/callback
-- /authorize    connect page: Claude on one side, channels on the other (connect.py)
+- /, /authorize connect page: each Claude and its channels (connect.py)
 - /mcp          MCP endpoint, "Authorization: Bearer <MCP_ACCESS_TOKEN>"
 - /mcp/<token>  same endpoint, for clients that cannot send custom headers
 
@@ -16,6 +15,7 @@ whose owner signed in on that page.
 import hashlib
 import hmac
 import html
+import logging
 import os
 import secrets
 import time
@@ -28,7 +28,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import Route
 
-from youtube_mcp import connect
+from youtube_mcp import connect, store
 from youtube_mcp.auth import SCOPES
 from youtube_mcp.pages import exchange_code, google_flow, page, redirect_uri
 from youtube_mcp.server import auth, mcp
@@ -83,14 +83,15 @@ async def privacy(request: Request):
         "when the owner asks for it.</p>"
         "<h3>How data is used and shared</h3><p>YouTube data is fetched on request and returned to "
         "the AI assistant the owner connected, whose own privacy policy then applies. This app "
-        "does not keep a copy of it in a database, sell it, or use it for advertising.</p>"
-        "<h3>What is stored</h3><p>There is no user database. A Google sign-in token is encrypted "
-        "and handed to the AI assistant that was connected, which sends it back with each request. "
-        "The site operator's own token is a secret setting with the hosting provider, Vercel, "
-        "which also keeps short-lived request logs. An encrypted cookie "
-        "remembers the added channels in the owner's browser for up to 180 days, or until they are "
-        "removed on this site.</p>"
-        "<h3>Removing access</h3><p>Access can be revoked at any time from "
+        "does not keep a copy of it, sell it, or use it for advertising.</p>"
+        "<h3>What is stored</h3><p>For each connected channel, its name, ID and a Google sign-in "
+        "token are kept, encrypted, in private storage at the hosting provider, Vercel, together "
+        "with the name given to the AI assistant. Vercel also keeps short-lived request logs. A "
+        "cookie of up to 400 days lets a browser open its own list. If a channel was added through "
+        "an invite link, the person who sent the link can use that channel through their AI "
+        "assistant.</p>"
+        "<h3>Removing access</h3><p>Removing a channel on this site deletes its stored "
+        "token. Access can be revoked at any time from "
         "<a href='https://myaccount.google.com/permissions'>Google account permissions</a>. "
         "See also the <a href='https://policies.google.com/privacy'>Google Privacy Policy</a> and "
         "the <a href='https://www.youtube.com/t/terms'>YouTube Terms of Service</a>.</p>"
@@ -198,10 +199,10 @@ class MCPEndpoint:
         candidate = request.path_params.get("token") or (
             header_token.strip() if scheme.lower() == "bearer" else ""
         )
-        channels = None
+        granted = None
         if not _matches(candidate):
-            channels = connect.channels_from_access_token(candidate)
-            if channels is None:
+            granted = await connect.access(candidate)
+            if granted is None:
                 response = JSONResponse(
                     {"error": "Unauthorized"},
                     401,
@@ -217,9 +218,16 @@ class MCPEndpoint:
             app=mcp._mcp_server, json_response=True, stateless=True
         )
         # Set before run(): the manager's tasks copy the context when they start.
-        connect.current_channels.set(channels)
+        connect.current_access.set(granted)
         async with manager.run():
             await manager.handle_request(scope, receive, send)
+
+
+async def store_problem(request: Request, error: Exception):
+    logging.getLogger(__name__).error("store: %s", error)
+    if request.method == "POST" and request.url.path.startswith(("/mcp", "/token")):
+        return JSONResponse({"error": "temporarily_unavailable"}, 503)
+    return page("<h1>এখন তালিকা খোলা যাচ্ছে না</h1><p>একটু পরে আবার চেষ্টা করুন।</p>", 503)
 
 
 def create_app() -> Starlette:
@@ -233,12 +241,13 @@ def create_app() -> Starlette:
     endpoint = MCPEndpoint()
     return Starlette(
         routes=[
-            Route("/", connect.connect_page),
+            Route("/", connect.home_page),
             Route("/privacy", privacy),
             Route("/setup", setup, methods=["GET", "POST"]),
             Route("/oauth/callback", oauth_callback),
             *connect.routes,
             Route("/mcp", endpoint),
             Route("/mcp/{token}", endpoint),
-        ]
+        ],
+        exception_handlers={store.StoreError: store_problem},
     )
