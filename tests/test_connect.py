@@ -461,3 +461,20 @@ def test_site_may_have_several_addresses(client, monkeypatch):
     for host, issuer in (("new.test", "new"), ("old.test", "old"), ("evil.test", "new")):
         meta = client.get(path, headers={"Host": host}).json()
         assert meta["issuer"] == f"https://{issuer}.test"
+
+
+@pytest.mark.parametrize("reason, left", [("invalid_grant", []), ("timed out", ["Alpha"])])
+def test_channel_revoked_at_google_is_deleted(client, reason, left):
+    token = connected(client, "Alpha")["access_token"]
+    params = {"name": "youtube_get_channel", "arguments": {"mine": True}}
+    with patch("youtube_mcp.auth.Credentials.refresh", side_effect=RuntimeError(reason)):
+        assert rpc(client, token, "tools/call", params).json()["result"]["isError"]
+    assert listed(client, token) == (left or ["No channel is connected yet."])
+
+
+def test_policy_pages_are_linked_from_the_home_page(client):
+    text = client.get("/").text
+    assert "href='/privacy'" in text and "href='/terms'" in text
+    for path in ("/privacy", "/terms"):
+        assert "https://www.youtube.com/t/terms" in client.get(path).text
+    assert "https://policies.google.com/privacy" in client.get("/privacy").text

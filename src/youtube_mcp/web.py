@@ -73,31 +73,77 @@ def _valid_state(state: str, cookie: str) -> bool:
     return time.time() - int(value.split(".")[0]) <= STATE_MAX_AGE
 
 
+LEGAL_STYLE = "main{max-width:52rem}h1{font-size:30px}h3{margin-top:1.3em}p,li{margin:.4em 0}"
+CONTACT = "<a href='https://github.com/insafuddin54/youtube-mcp-server/issues'>GitHub issues</a>"
+
+
 async def privacy(request: Request):
     return page(
-        "<h2>Privacy policy</h2>"
-        "<p>My Channel Manager lets channel owners manage their own YouTube channels through an AI "
-        "assistant. It uses YouTube API Services.</p>"
-        "<h3>What it accesses</h3><p>After the owner signs in with Google, it can read channel, "
-        "video, comment, analytics and revenue data, and change videos, playlists and comments "
-        "when the owner asks for it.</p>"
-        "<h3>How data is used and shared</h3><p>YouTube data is fetched on request and returned to "
-        "the AI assistant the owner connected, whose own privacy policy then applies. This app "
-        "does not keep a copy of it, sell it, or use it for advertising.</p>"
-        "<h3>What is stored</h3><p>For each connected channel, its name, ID and a Google sign-in "
-        "token are kept, encrypted, in private storage at the hosting provider, Vercel, together "
-        "with the name given to the AI assistant. The list is filed under the Google account ID "
-        "used to sign in; the email address is kept only in a sign-in cookie of up to 400 days in "
-        "that browser. Vercel also keeps short-lived request logs. If a channel was added through "
-        "an invite link, the person who sent the link can use that channel through their AI "
-        "assistant.</p>"
-        "<h3>Removing access</h3><p>Removing a channel on this site deletes its stored "
-        "token. Access can be revoked at any time from "
-        "<a href='https://myaccount.google.com/permissions'>Google account permissions</a>. "
-        "See also the <a href='https://policies.google.com/privacy'>Google Privacy Policy</a> and "
-        "the <a href='https://www.youtube.com/t/terms'>YouTube Terms of Service</a>.</p>"
-        "<h3>Contact</h3><p>"
-        "<a href='https://github.com/insafuddin54/youtube-mcp-server/issues'>GitHub issues</a></p>"
+        """<h1>My Channel Manager: Privacy Policy</h1><p>Last updated: 22 December 2026</p>
+<h3>YouTube API Services</h3><p>My Channel Manager uses YouTube API Services to let channel owners
+manage their own YouTube channels through an AI assistant. By using it you also agree to the
+<a href='https://www.youtube.com/t/terms'>YouTube Terms of Service</a>. Google handles your data
+under the <a href='https://policies.google.com/privacy'>Google Privacy Policy</a>
+(https://policies.google.com/privacy).</p>
+<h3>What we access</h3><p>After you sign in with Google and approve it: your channel, videos,
+playlists, comments, analytics and revenue reports. We can change videos, playlists and comments
+when you, or a person you gave access through an invite link, ask for it.</p>
+<h3>How data is used and shared</h3><p>YouTube data is fetched when requested and returned to the AI
+assistant that was connected, whose own privacy policy then applies. We do not keep a copy of it,
+sell it, or use it for advertising. If you added your channel through an invite link, the person who
+sent the link can use your channel through their AI assistant. Our use of information received from
+Google APIs follows the
+<a href='https://developers.google.com/terms/api-services-user-data-policy'>Google API Services User
+Data Policy</a>, including its Limited Use requirements.</p>
+<h3>What is stored</h3><p>For each connected channel: its name, its ID and a Google sign-in token,
+encrypted, in private storage at our hosting provider, Vercel, with the name given to the AI
+assistant. The list is filed under the Google account ID used to sign in. Vercel keeps short-lived
+request logs.</p>
+<h3>Cookies</h3><p>We place cookies in your browser only to keep you signed in (up to 400 days, or
+until you sign out) and to complete a sign-in. The sign-in cookie holds your email address,
+encrypted. There are no advertising or tracking cookies.</p>
+<h3>Deleting your data and removing access</h3><ul>
+<li>Removing a channel on this site deletes its name, ID and token from our storage at once.</li>
+<li>You can revoke access at any time in your
+<a href='https://myaccount.google.com/connections'>Google security settings</a>
+(https://myaccount.google.com/connections). The stored token then stops working, and is deleted the
+next time it is used.</li>
+<li>You can also ask us to delete everything stored about you. We do so within 7 days.</li></ul>
+<h3>Contact</h3><p>"""
+        + CONTACT
+        + " &middot; <a href='/terms'>Terms of Service</a> &middot; <a href='/'>Home</a></p>",
+        style=LEGAL_STYLE,
+    )
+
+
+async def terms(request: Request):
+    return page(
+        """<h1>My Channel Manager: Terms of Service</h1><p>Last updated: 22 December 2026</p>
+<h3>1. The service</h3><p>My Channel Manager connects YouTube channels to an AI assistant, so that
+channel owners can view analytics and manage videos, playlists and comments.</p>
+<h3>2. YouTube Terms of Service</h3><p>The service uses YouTube API Services. By using My Channel
+Manager, you agree to be bound by the
+<a href='https://www.youtube.com/t/terms'>YouTube Terms of Service</a>
+(https://www.youtube.com/t/terms).</p>
+<h3>3. Your channels</h3><p>Connect only channels that you own or are authorized to manage. If you
+use an invite link, the person who sent it will be able to view and change your channel through
+their AI assistant. Use the link only if you trust them.</p>
+<h3>4. Acceptable use</h3><p>Do not use the service for spam, misleading content, artificial
+engagement, or anything that breaks the law or YouTube's policies. You are responsible for what you
+ask the AI assistant to do. Review a change before you approve it, because AI assistants can make
+mistakes and deleted videos cannot be restored.</p>
+<h3>5. Privacy and removing access</h3><p>See the <a href='/privacy'>Privacy Policy</a>. You can
+remove a channel on this site or revoke access in your
+<a href='https://myaccount.google.com/connections'>Google security settings</a> at any time.</p>
+<h3>6. Availability</h3><p>The service is provided as is, without warranty. It may be limited,
+changed or stopped, for example when the daily YouTube API quota is used up. We may end access that
+breaks these terms.</p>
+<h3>7. Relationship with YouTube</h3><p>My Channel Manager is an independent service. It is not
+endorsed or operated by YouTube or Google.</p>
+<h3>Contact</h3><p>"""
+        + CONTACT
+        + " &middot; <a href='/privacy'>Privacy Policy</a> &middot; <a href='/'>Home</a></p>",
+        style=LEGAL_STYLE,
     )
 
 
@@ -244,6 +290,7 @@ def create_app() -> Starlette:
         routes=[
             Route("/", connect.home_page),
             Route("/privacy", privacy),
+            Route("/terms", terms),
             Route("/setup", setup, methods=["GET", "POST"]),
             Route("/oauth/callback", oauth_callback),
             *connect.routes,

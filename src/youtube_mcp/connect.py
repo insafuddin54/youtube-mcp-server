@@ -280,6 +280,8 @@ label{display:block;font-weight:600}input{margin:8px 0 16px;min-height:48px;bord
 border:1.5px solid var(--soft);background:none;color:inherit;font:inherit;padding:8px 14px}
 .me{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 16px;
 margin-bottom:20px;color:var(--soft)}.me span{overflow-wrap:anywhere}
+footer{margin-top:40px;padding-top:12px;border-top:1px solid #8885;text-align:center;
+color:var(--soft);font-size:16px}
 hr{border:0;border-top:1px solid #8885;margin:36px 0}
 .copy{display:flex;flex-wrap:wrap;gap:10px;margin:24px 0}
 .copy .url{flex:1 1 260px;padding:12px 14px;border-radius:12px;background:#8882;font-size:15px}
@@ -428,17 +430,22 @@ def _note(request: Request) -> str:
 
 def _login_page(request: Request, title: str, text: str) -> Response:
     return page(
-        f"<h1>{title}</h1>{_note(request)}<div class='go'><p>{text}</p>"
-        "<form method='post' action='/login'><button>Google দিয়ে ঢুকুন</button></form></div>"
+        f"<p class='mid'><b>My Channel Manager</b></p><h1>{title}</h1>{_note(request)}"
+        f"<div class='go'><p>{text}</p>"
+        "<form method='post' action='/login'><button>Google দিয়ে ঢুকুন</button></form>"
+        "<p class='mid'>ঢুকলে আপনি <a href='/terms'>Terms</a> ও "
+        "<a href='/privacy'>Privacy Policy</a> মেনে নিচ্ছেন।</p></div>"
         + ABOUT,
         style=CONNECT_STYLE,
     )
 
 
 ABOUT = (
-    "<p class='mid'><span lang='en'>My Channel Manager lets YouTube channel owners view "
-    "analytics and manage their own channels through Claude.</span> "
-    "<a href='/privacy'>Privacy policy</a></p>"
+    "<footer lang='en'><p><b>My Channel Manager</b> lets YouTube channel owners view analytics and "
+    "manage their own channels through Claude. It uses <b>YouTube API Services</b>.</p>"
+    "<p><a href='/privacy'>Privacy Policy</a> &middot; <a href='/terms'>Terms of Service</a> "
+    "&middot; <a href='https://www.youtube.com/t/terms'>YouTube Terms of Service</a> &middot; "
+    "<a href='https://policies.google.com/privacy'>Google Privacy Policy</a></p></footer>"
 )
 
 
@@ -607,7 +614,7 @@ async def invite_page(request: Request):
         )
     body += (
         "<p>যেকোনো সময় <a href='https://myaccount.google.com/connections'>Google-এর Connections "
-        "পেজ</a> থেকে অনুমতি তুলে নিতে পারবেন। <a href='/privacy'>Privacy policy</a></p>"
+        "পেজ</a> থেকে অনুমতি তুলে নিতে পারবেন।</p>" + ABOUT
     )
     return page(_note(request) + body, style=CONNECT_STYLE)
 
@@ -827,8 +834,24 @@ async def _call_tool(name: str, arguments: dict):
     reset = request_refresh_token.set(channel["r"])
     try:
         return await mcp.call_tool(name, arguments)
+    except Exception as e:
+        if "h" in granted and "invalid_grant" in str(e):
+            await _forget_channel(granted, channel)
+        raise
     finally:
         request_refresh_token.reset(reset)
+
+
+async def _forget_channel(granted: dict, channel: dict) -> None:
+    """The owner revoked access at Google: the token is dead, so delete it."""
+
+    def edit(claudes: dict):
+        connection = claudes.get(granted["c"])
+        if connection is None or channel not in connection["ch"]:
+            return False
+        connection["ch"].remove(channel)
+
+    await change(granted["h"], edit)
 
 
 def install_channel_choice() -> None:

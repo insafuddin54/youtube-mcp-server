@@ -99,4 +99,4 @@ def test_callback_rejects_state_from_another_browser(client):
 
 def test_public_pages(client):
     assert "/privacy" in client.get("/").text
-    assert "Privacy policy" in client.get("/privacy").text
+    assert "Privacy Policy" in client.get("/privacy").text
