@@ -543,7 +543,11 @@ async def invite_page(request: Request):
     if request.method == "POST":
         link = request.path_params["link"]
         return _google(request, {"h": data["h"], "c": data["c"], "l": link})
-    added = _session(request).get("ok")
+    # Only straight after this link's own sign-in, and only if it was really saved.
+    done = _session(request).get("ok") if "done" in request.query_params else None
+    added = None
+    if done and done["c"] == data["c"]:
+        added = next((c["t"] for c in connection["ch"] if c["i"] == done["i"]), None)
     if added:
         body = (
             "<h1>যুক্ত হয়েছে ✓</h1>"
@@ -626,8 +630,9 @@ async def google_callback(request: Request):
         connection["ch"] = [*kept, {**channel, "r": token["refresh_token"]}]
 
     await change(target["h"], edit)
-    if not problem:
-        session["ok"] = channel["t"]
+    if not problem and "l" in target:
+        session["ok"] = {"c": target["c"], "i": channel["i"]}
+        where += "?done=1"
     return back(problem)
 
 

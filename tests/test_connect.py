@@ -224,12 +224,24 @@ def test_client_adds_a_channel_through_an_invite(client):
     link, guest = invite(client), other_browser(client)
     text = guest.get(link).text
     assert "Main" in text and "Mine" not in text
-    assert google(guest, guest.post(link), "Guest").headers["location"] == link
-    text = guest.get(link).text
+    assert google(guest, guest.post(link), "Guest").headers["location"] == f"{link}?done=1"
+    text = guest.get(f"{link}?done=1").text
     assert "Guest" in text and "Mine" not in text
     assert "Mine" not in guest.get("/").text and "Guest" not in guest.get("/").text
     connect._cache.clear()
     assert listed(client, token) == ["Mine", "Guest"]
+
+
+def test_invite_says_done_only_after_its_own_sign_in(client):
+    connected(client, "Mine")
+    link, done = invite(client), "যুক্ত হয়েছে ✓"
+    # The owner has just added a channel in this same browser.
+    assert done not in client.get(link).text and done not in client.get(f"{link}?done=1").text
+    after = google(client, client.post(link), "Guest").headers["location"]
+    assert done in client.get(after).text
+    assert done not in client.get(link).text
+    client.post("/connect/remove", data={"c": key_of(client, "Main"), "id": "id-Guest"})
+    assert done not in client.get(after).text
 
 
 def test_invite_ends_with_its_claude_or_its_time(client):
