@@ -1,5 +1,6 @@
 """Tests for the page that joins Claude to YouTube channels."""
 
+import asyncio
 import base64
 import hashlib
 import re
@@ -88,9 +89,20 @@ def add_channel(client, title, name="Main", scopes=SCOPES):
     return google(client, started, title, scopes)
 
 
+def sign_in(client, who="owner"):
+    state = parse_qs(urlsplit(client.post("/login").headers["location"]).query)["state"][0]
+    with (
+        patch.object(connect, "exchange_code", return_value={}),
+        patch.object(connect, "_identity", return_value=(who, f"{who}@mail.test")),
+    ):
+        return client.get("/oauth/callback", params={"code": "c", "state": state})
+
+
 def join(client, **form):
     """Claude asks, the person answers with a name (n) or an earlier Claude (c)."""
     assert authorize(client).headers["location"] == "/connect"
+    if "/login" in client.get("/connect").text:
+        assert sign_in(client).headers["location"] == "/connect"
     location = client.post("/connect/done", data=form or {"n": "Main"}).headers["location"]
     query = parse_qs(urlsplit(location).query)
     assert query["state"] == ["claude-state"]
@@ -260,6 +272,7 @@ def test_stranger_cannot_touch_someone_elses_claude(client):
     key, stranger = key_of(client, "Main"), other_browser(client)
     assert stranger.post("/connect/add", data={"c": key}).headers["location"] == "/?note=gone"
     stranger.post("/connect/remove", data={"c": key})
+    sign_in(stranger, "stranger")
     connected(stranger, name="Theirs")
     assert stranger.post("/connect/add", data={"c": key}).headers["location"] == "/?note=gone"
     stranger.post("/connect/remove", data={"c": key})
@@ -284,17 +297,50 @@ def test_reconnecting_an_earlier_claude_keeps_its_channels(client):
     assert client.get("/").text.count("<section") == 1
 
 
-def test_list_opens_in_another_browser_after_a_click(client):
+def test_account_opens_the_same_list_anywhere_until_sign_out(client):
     connected(client, "Alpha")
-    link = re.search(r"https://app.test(/open/[^']+)", client.get("/").text).group(1)
     other = other_browser(client)
-    assert other.get(link).status_code == 200
+    assert "Alpha" not in other.get("/").text and "/login" in other.get("/").text
+    assert sign_in(other).headers["location"] == "/"
+    assert "Alpha" in other.get("/").text and "owner@mail.test" in other.get("/").text
+    sign_in(other, "someone-else")
     assert "Alpha" not in other.get("/").text
-    other.post(link)
-    assert "Alpha" in other.get("/").text
-    assert other.get(link.replace("/open/", "/invite/")).status_code == 400
-    with patch.object(connect, "OPEN_AGE", -1):
-        assert other.post(link).status_code == 400
+    client.post("/logout")
+    assert "Alpha" not in client.get("/").text
+
+
+def test_connecting_needs_an_account(client):
+    authorize(client)
+    assert client.post("/connect/done", data={"n": "x"}).headers["location"] == "/connect"
+    assert "/login" in client.get("/connect").text
+
+
+def test_failed_sign_in_opens_nothing(client):
+    state = parse_qs(urlsplit(client.post("/login").headers["location"]).query)["state"][0]
+    with patch.object(connect, "exchange_code", return_value={"id_token": "forged"}):
+        back = client.get("/oauth/callback", params={"code": "c", "state": state})
+    assert back.headers["location"] == "/?note=login"
+    assert "/login" in client.get("/").text
+
+
+def test_sign_in_asks_google_only_for_the_email(client):
+    query = parse_qs(urlsplit(client.post("/login").headers["location"]).query)
+    assert query["scope"] == [" ".join(connect.LOGIN_SCOPES)]
+
+
+def test_list_from_before_accounts_moves_and_its_claude_keeps_working(client):
+    claudes = {"k": {"n": "Early", "ch": [{"i": "id-Old", "t": "Old", "r": "refresh-Old"}]}}
+    asyncio.run(connect.change("random", lambda c: c.update(claudes)))
+    token = connect._seal("access", {"h": "random", "c": "k"})
+    connected(client, "Alpha")
+    other = other_browser(client)
+    other.cookies.set(connect.HOME_COOKIE, connect._seal("me", {"h": "random"}))
+    assert "Old" not in other.get("/").text
+    sign_in(other)
+    assert all(x in client.get("/").text for x in ("Early", "Old", "Alpha"))
+    assert call(client, token)[0] == ["refresh-Old"]
+    add_channel(client, "New", "Early")
+    assert listed(client, token) == ["Old", "New"]
 
 
 def test_earlier_tokens_and_channels_still_work(client):

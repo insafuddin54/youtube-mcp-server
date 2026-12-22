@@ -1,12 +1,12 @@
-"""Connect page: which YouTube channels belong to which Claude, without accounts.
+"""Connect page: which YouTube channels belong to which Claude.
 
 This is a small OAuth authorization server for the MCP endpoint. Claude opens
 /authorize, the person names that Claude, and Claude gets a token that points
 at a "connection". Channels are added to a connection, or removed, at any time:
 by its owner on the home page, or by someone else through an invite link.
 
-A person's connections live in one encrypted document (store.py). The key to it
-is a random ID in their browser's cookie. Everything else handed out (client
+People sign in with Google, and each one's connections live in one encrypted
+document (store.py) found by their Google account ID. Everything else handed out (client
 IDs, codes, tokens, invite links) is sealed with CONNECT_SECRET and carries its
 own state. An authorization code can therefore not be marked as used; PKCE and
 a short lifetime stand in for that.
@@ -25,6 +25,8 @@ from contextvars import ContextVar
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2 import id_token
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from mcp.types import TextContent, Tool
@@ -42,16 +44,16 @@ log = logging.getLogger(__name__)
 
 MIN_SECRET_LENGTH = 32
 COOKIE = "__Host-yt-connect"  # Claude's pending request
-HOME_COOKIE = "__Host-yt-home"  # key to this person's connections
+HOME_COOKIE = "__Host-yt-home"  # who is signed in
 HOME_AGE = 400 * 24 * 3600
 OLD_COOKIE = "__Host-yt-channels"  # channels added before connections were stored
 INVITE_AGE = 7 * 24 * 3600
-OPEN_AGE = 3600
 STATE_PREFIX = "c."
 PAGE_AGE = 900
 CODE_AGE = 300
 ACCESS_AGE = 3600
 CACHE_AGE = 30
+LOGIN_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email"]
 MAX_CHANNELS = 20
 MAX_CLAUDES = 20
 MAX_NAME = 30
@@ -102,6 +104,8 @@ def _open(kind: str, sealed: str, max_age: int | None = None) -> dict | None:
 #
 # A home is {connection ID: {"n": name, "ch": [{"i": id, "t": title, "r": token}]}}.
 
+# A home from before accounts existed may instead say which account it moved to.
+
 _cache: dict[str, tuple[float, dict]] = {}
 
 
@@ -109,25 +113,50 @@ def _path(home: str) -> str:
     return f"homes/{hashlib.sha256(home.encode()).hexdigest()}"
 
 
-async def load(home: str, fresh: bool = True) -> tuple[dict, str | None]:
+async def _read(home: str, fresh: bool = True) -> tuple[dict, str | None]:
     raw, version = await store.read(_path(home), fresh)
     if raw is None:
-        return {}, None
+        return {"claudes": {}}, None
     data = _open("home", raw.decode())
     if data is None:
         raise store.StoreError("document cannot be decrypted")
-    return data["claudes"], version
+    return data, version
+
+
+async def _find(home: str, fresh: bool = True) -> tuple[str, dict, str | None]:
+    data, version = await _read(home, fresh)
+    if "moved" in data:
+        home = data["moved"]
+        data, version = await _read(home, fresh)
+    return home, data["claudes"], version
+
+
+async def load(home: str, fresh: bool = True) -> dict:
+    return (await _find(home, fresh))[1]
 
 
 async def change(home: str, edit) -> dict:
     """Apply edit(claudes) to the stored document, retrying if it moved."""
     for _ in range(5):
-        claudes, version = await load(home)
+        found, claudes, version = await _find(home)
         if edit(claudes) is False:
             return claudes
-        if await store.write(_path(home), _seal("home", {"claudes": claudes}).encode(), version):
-            _cache.pop(home, None)
+        if await store.write(_path(found), _seal("home", {"claudes": claudes}).encode(), version):
+            _cache.clear()
             return claudes
+    raise store.StoreError("document kept changing")
+
+
+async def move(old: str, account: str) -> None:
+    """Give a list made before accounts existed to the account that signed in."""
+    for _ in range(5):
+        data, version = await _read(old)
+        if not data.get("claudes"):
+            return
+        await change(account, lambda claudes, add=data["claudes"]: claudes.update(add))
+        if await store.write(_path(old), _seal("home", {"moved": account}).encode(), version):
+            _cache.clear()
+            return
     raise store.StoreError("document kept changing")
 
 
@@ -138,9 +167,9 @@ async def access(token: str) -> dict | None:
         return data
     kept = _cache.get(data["h"])
     if kept is None or time.monotonic() - kept[0] > CACHE_AGE:
-        claudes, _ = await load(data["h"], fresh=False)
+        claudes = await load(data["h"], fresh=False)
         if data["c"] not in claudes:
-            claudes, _ = await load(data["h"])
+            claudes = await load(data["h"])
         if len(_cache) >= 200:
             _cache.clear()
         kept = _cache[data["h"]] = (time.monotonic(), claudes)
@@ -249,6 +278,8 @@ form{margin:0}.go{text-align:center}.go button{min-width:min(100%,260px)}
 text-decoration:underline;text-underline-offset:4px}
 label{display:block;font-weight:600}input{margin:8px 0 16px;min-height:48px;border-radius:12px;
 border:1.5px solid var(--soft);background:none;color:inherit;font:inherit;padding:8px 14px}
+.me{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 16px;
+margin-bottom:20px;color:var(--soft)}.me span{overflow-wrap:anywhere}
 hr{border:0;border-top:1px solid #8885;margin:36px 0}
 .copy{display:flex;flex-wrap:wrap;gap:10px;margin:24px 0}
 .copy .url{flex:1 1 260px;padding:12px 14px;border-radius:12px;background:#8882;font-size:15px}
@@ -309,9 +340,14 @@ def _session(request: Request) -> dict:
     return _open("page", request.cookies.get(COOKIE, ""), PAGE_AGE) or {}
 
 
+def _me(request: Request) -> dict:
+    """h: the person's home, e: their email. Without e, a list from before accounts."""
+    return _open("me", request.cookies.get(HOME_COOKIE, "")) or {}
+
+
 def _home(request: Request) -> str | None:
-    data = _open("me", request.cookies.get(HOME_COOKIE, ""))
-    return data["h"] if data else None
+    me = _me(request)
+    return me["h"] if "e" in me else None
 
 
 def _old_channels(request: Request) -> list[dict]:
@@ -334,8 +370,9 @@ def _save(response: Response, session: dict) -> None:
     _set(response, COOKIE, _seal("page", session), PAGE_AGE)
 
 
-def _save_home(response: Response, home: str) -> None:
-    _set(response, HOME_COOKIE, _seal("me", {"h": home}), HOME_AGE)
+def _forget(response: Response, *names: str) -> None:
+    for name in names:
+        response.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
 
 
 async def authorize(request: Request):
@@ -380,6 +417,7 @@ NOTES = {
     "none": "ওই Google account-এ কোনো YouTube চ্যানেল নেই। অন্য account বাছুন।",
     "full": "এই Claude-এ আর চ্যানেল যোগ করা যাবে না।",
     "gone": "এই সংযোগটা আর নেই।",
+    "login": "Google দিয়ে ঢোকা যায়নি। আবার চেষ্টা করুন।",
 }
 
 
@@ -388,13 +426,36 @@ def _note(request: Request) -> str:
     return f"<p class='note' role='alert'>{note}</p>" if note else ""
 
 
+def _login_page(request: Request, title: str, text: str) -> Response:
+    return page(
+        f"<h1>{title}</h1>{_note(request)}<div class='go'><p>{text}</p>"
+        "<form method='post' action='/login'><button>Google দিয়ে ঢুকুন</button></form></div>"
+        + ABOUT,
+        style=CONNECT_STYLE,
+    )
+
+
+ABOUT = (
+    "<p class='mid'><span lang='en'>My Channel Manager lets YouTube channel owners view "
+    "analytics and manage their own channels through Claude.</span> "
+    "<a href='/privacy'>Privacy policy</a></p>"
+)
+
+
 async def home_page(request: Request):
-    """Every Claude of this person and its channels."""
+    """Every Claude of the signed-in person and its channels."""
     if _fernet() is None:
         return _problem("CONNECT_SECRET সেট করা নেই।", 503)
     home, base = _home(request), base_url(request)
-    claudes = (await load(home))[0] if home else {}
-    body = "<h1>Claude-এর সাথে YouTube যুক্ত করুন</h1>" + _note(request)
+    if home is None:
+        text = "নতুন হলে আপনার অ্যাকাউন্ট নিজে থেকেই খুলে যাবে।"
+        return _login_page(request, "Claude-এর সাথে YouTube যুক্ত করুন", text)
+    claudes = await load(home)
+    body = (
+        f"<div class='me'><span>{html.escape(_me(request)['e'])}</span>"
+        "<form class='links' method='post' action='/logout'><button>বের হন</button></form></div>"
+        "<h1>আমার Claude ও চ্যানেল</h1>" + _note(request)
+    )
     if claudes:
         body += HEADS
         for key, connection in claudes.items():
@@ -402,39 +463,31 @@ async def home_page(request: Request):
             body += _row(key, connection, invite)
         body += (
             "<p class='mid'>ক্লায়েন্টের লিংক ৭ দিন চলে। যিনি খুলবেন তিনি শুধু নিজের চ্যানেল যোগ করতে "
-            "পারবেন, আপনার তালিকা দেখবেন না।</p><hr><h2>আরেকটি Claude যোগ করুন</h2>"
+            "পারবেন, আপনার তালিকা দেখবেন না।</p><hr>"
         )
     url = html.escape(f"{base}/mcp")
     body += (
+        f"<h2>{'আরেকটি' if claudes else 'প্রথম'} Claude যোগ করুন</h2>"
         "<p>এই ঠিকানাটা <a href='https://claude.ai/customize/connectors'>Claude-এর Connectors"
         "</a> পেজে <b>Add custom connector</b>-এ বসিয়ে <b>Connect</b> চাপুন।</p>"
         f"<div class='copy'><span class='url'>{url}</span>"
-        f"<button type='button' data-copy='{url}'>কপি করুন</button></div>"
-    )
-    if claudes:
-        link = f"{base}/open/{_seal('open', {'h': home})}"
-        body += (
-            "<h2>অন্য ব্রাউজারে এই তালিকা</h2><p>লিংকটা ১ ঘণ্টা চলে। এটা যার কাছে থাকবে সে সব "
-            "বদলাতে পারবে, তাই কাউকে দেবেন না।</p>"
-            f"<button type='button' data-copy='{html.escape(link)}'>আমার গোপন লিংক কপি</button>"
-        )
-    body += (
-        "<p class='mid'><span lang='en'>My Channel Manager lets YouTube channel owners view "
-        "analytics and manage their own channels through Claude.</span> "
-        "<a href='/privacy'>Privacy policy</a></p>" + COPY_SCRIPT
+        f"<button type='button' data-copy='{url}'>কপি করুন</button></div>" + ABOUT + COPY_SCRIPT
     )
     return page(body, style=CONNECT_STYLE)
 
 
 async def connect_page(request: Request):
-    """Claude is asking to connect: the person says which Claude it is."""
+    """Claude is asking to connect: the person signs in and says which Claude it is."""
     if "r" not in _session(request):
         return RedirectResponse("/", 303)
     home = _home(request)
-    claudes = (await load(home))[0] if home else {}
+    if home is None:
+        return _login_page(request, "Claude যুক্ত করুন", "আগে আপনার অ্যাকাউন্টে ঢুকুন।")
+    claudes = await load(home)
     body = (
         "<h1>এই Claude-এর নাম দিন</h1>"
-        "<p>যে নামে চিনবেন, যেমন account-এর নাম। চ্যানেল পরেও যোগ করা যাবে।</p>"
+        f"<p>অ্যাকাউন্ট: <b>{html.escape(_me(request)['e'])}</b></p>"
+        "<p>যে নামে চিনবেন সেটা দিন। চ্যানেল পরেও যোগ করা যাবে।</p>"
         "<form method='post' action='/connect/done'><label for='n'>নাম</label>"
         f"<input id='n' name='n' maxlength='{MAX_NAME}' required autocomplete='off' "
         f"value='Claude {len(claudes) + 1}'><button>Claude-এ যুক্ত করুন</button></form>"
@@ -448,13 +501,25 @@ async def connect_page(request: Request):
     return page(body, style=CONNECT_STYLE)
 
 
+async def login(request: Request):
+    return _google(request, {"login": 1}, LOGIN_SCOPES)
+
+
+async def logout(request: Request):
+    response = RedirectResponse("/", 303, {"Cache-Control": "no-store"})
+    _forget(response, HOME_COOKIE, COOKIE, OLD_COOKIE)
+    return response
+
+
 async def finish(request: Request):
     """Send Claude a code. The connection is stored when Claude redeems it."""
     session, form = _session(request), await _form(request)
     if "r" not in session:
         return _problem(EXPIRED)
-    home = _home(request) or secrets.token_urlsafe(24)
-    claudes = (await load(home))[0] if _home(request) else {}
+    home = _home(request)
+    if home is None:
+        return RedirectResponse("/connect", 303)
+    claudes = await load(home)
     data = {"r": session["r"], "p": session["p"], "h": home}
     if "c" in form:
         if form["c"] not in claudes:
@@ -468,18 +533,16 @@ async def finish(request: Request):
         old = [] if claudes else _old_channels(request)
         data |= {"c": secrets.token_urlsafe(9), "n": name, "ch": old}
     response = _back(session["r"], {"code": _seal("code", data), "state": session["s"]})
-    for name in (COOKIE, OLD_COOKIE):
-        response.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
-    _save_home(response, home)
+    _forget(response, COOKIE, OLD_COOKIE)
     return response
 
 
-def _google(request: Request, target: dict) -> Response:
-    """Start a Google sign-in whose channel goes to the target connection."""
+def _google(request: Request, target: dict, scopes: list[str] | None = None) -> Response:
+    """Start a Google sign-in: to an account, or for a channel of the target connection."""
     session = _session(request) | {"g": secrets.token_urlsafe(16), "to": target}
-    url, _ = google_flow(redirect_uri(request)).authorization_url(
-        access_type="offline",
-        prompt="select_account consent",
+    url, _ = google_flow(redirect_uri(request), scopes).authorization_url(
+        access_type="online" if scopes else "offline",
+        prompt="select_account" if scopes else "select_account consent",
         state=STATE_PREFIX + session["g"],
     )
     response = RedirectResponse(url, 303, {"Cache-Control": "no-store"})
@@ -489,7 +552,7 @@ def _google(request: Request, target: dict) -> Response:
 
 async def add_channel(request: Request):
     home, form = _home(request), await _form(request)
-    if not home or form.get("c", "") not in (await load(home))[0]:
+    if not home or form.get("c", "") not in await load(home):
         return RedirectResponse("/?note=gone", 303)
     return _google(request, {"h": home, "c": form["c"]})
 
@@ -512,32 +575,10 @@ async def remove(request: Request):
     return RedirectResponse("/", 303, {"Cache-Control": "no-store"})
 
 
-async def open_page(request: Request):
-    """Bring the list to another browser; a click, so a link alone changes nothing."""
-    data = _open("open", request.path_params["link"], OPEN_AGE)
-    if data is None:
-        return _problem("লিংকের সময় শেষ। আগের ব্রাউজার থেকে নতুন লিংক কপি করুন।")
-    if request.method == "POST":
-        response = RedirectResponse("/", 303, {"Cache-Control": "no-store"})
-        _save_home(response, data["h"])
-        return response
-    warning = ""
-    if _home(request) not in (None, data["h"]):
-        warning = (
-            "<p class='note'>এই ব্রাউজারে আরেকটা তালিকা আছে, সেটা আর দেখা যাবে না। "
-            "ওটার সংযোগগুলো চলবে।</p>"
-        )
-    return page(
-        f"<h1>তালিকাটা এখানে খুলবেন?</h1>{warning}<p>শুধু নিজের লিংক হলে খুলুন।</p>"
-        "<form method='post'><button>হ্যাঁ, খুলুন</button></form>",
-        style=CONNECT_STYLE,
-    )
-
-
 async def invite_page(request: Request):
     """What a client sees: who gets access, to what, and one button."""
     data = _open("invite", request.path_params["link"], INVITE_AGE)
-    connection = (await load(data["h"]))[0].get(data["c"]) if data else None
+    connection = (await load(data["h"])).get(data["c"]) if data else None
     if connection is None:
         return _problem("লিংকটা আর চালু নেই। যিনি পাঠিয়েছেন তার কাছে নতুন লিংক চান।")
     if request.method == "POST":
@@ -571,6 +612,36 @@ async def invite_page(request: Request):
     return page(_note(request) + body, style=CONNECT_STYLE)
 
 
+def _identity(token: dict) -> tuple[str, str]:
+    """The Google account ID and email in a sign-in, once Google's signature checks out."""
+    claims = id_token.verify_oauth2_token(
+        token["id_token"], GoogleRequest(), os.environ["GOOGLE_CLIENT_ID"].strip(), 10
+    )
+    return claims["sub"], claims.get("email", "Google account")
+
+
+async def _signed_in(request: Request, session: dict) -> Response:
+    where = "/connect" if "r" in session else "/"
+    try:
+        token = await run_in_threadpool(
+            exchange_code, redirect_uri(request), request.query_params["code"]
+        )
+        account, email = await run_in_threadpool(_identity, token)
+    except Exception as e:
+        log.warning("connect: sign-in failed, %s", type(e).__name__)
+        response = RedirectResponse(f"{where}?note=login", 303, {"Cache-Control": "no-store"})
+        _save(response, session)
+        return response
+    home, me = f"google:{account}", _me(request)
+    if me and "e" not in me:
+        await move(me["h"], home)
+    log.warning("connect: signed in")
+    response = RedirectResponse(where, 303, {"Cache-Control": "no-store"})
+    _save(response, session)
+    _set(response, HOME_COOKIE, _seal("me", {"h": home, "e": email}), HOME_AGE)
+    return response
+
+
 def _find_channel(token: dict) -> dict | None:
     youtube = build("youtube", "v3", credentials=Credentials(token["access_token"]))
     items = youtube.channels().list(part="snippet", mine=True).execute().get("items", [])
@@ -586,6 +657,8 @@ async def google_callback(request: Request):
     session.pop("ok", None)
     if not hmac.compare_digest(request.query_params["state"].encode(), expected.encode()):
         return _problem("সময় শেষ হয়ে গেছে। আগের পেজে ফিরে আবার চেষ্টা করুন।")
+    if "login" in target:
+        return await _signed_in(request, session)
     where = f"/invite/{target['l']}" if "l" in target else "/"
 
     def back(note: str = "") -> Response:
@@ -663,7 +736,7 @@ async def token(request: Request):
     elif form.get("grant_type") == "refresh_token":
         data = _open("refresh", form.get("refresh_token", ""))
         # Tokens from before connections were stored carry their channels.
-        if data and ("ch" in data or data["c"] in (await load(data["h"]))[0]):
+        if data and ("ch" in data or data["c"] in (await load(data["h"]))):
             grant = data
     else:
         return JSONResponse({"error": "unsupported_grant_type"}, 400)
@@ -738,7 +811,7 @@ async def _call_tool(name: str, arguments: dict):
     listing = name == LIST_TOOL.name
     if "h" in granted and (listing or _pick(names, wanted) is None):
         # It may have been added a moment ago.
-        connection = (await load(granted["h"]))[0].get(granted["c"], {"ch": []})
+        connection = (await load(granted["h"])).get(granted["c"], {"ch": []})
         names = _names(connection["ch"])
     if listing:
         text = "\n".join(names) or "No channel is connected yet."
@@ -774,7 +847,8 @@ routes = [
     Route("/connect/add", add_channel, methods=["POST"]),
     Route("/connect/remove", remove, methods=["POST"]),
     Route("/connect/done", finish, methods=["POST"]),
-    Route("/open/{link}", open_page, methods=["GET", "POST"]),
+    Route("/login", login, methods=["POST"]),
+    Route("/logout", logout, methods=["POST"]),
     Route("/invite/{link}", invite_page, methods=["GET", "POST"]),
     Route("/token", token, methods=["POST"]),
 ]

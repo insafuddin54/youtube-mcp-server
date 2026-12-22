@@ -55,7 +55,7 @@ def redirect_uri(request: Request) -> str:
     return f"{base_url(request)}/oauth/callback"
 
 
-def google_flow(callback: str) -> Flow:
+def google_flow(callback: str, scopes: list[str] | None = None) -> Flow:
     return Flow.from_client_config(
         {
             "web": {
@@ -65,7 +65,7 @@ def google_flow(callback: str) -> Flow:
                 "token_uri": "https://oauth2.googleapis.com/token",
             }
         },
-        scopes=SCOPES,
+        scopes=scopes or SCOPES,
         redirect_uri=callback,
         autogenerate_code_verifier=False,
     )
